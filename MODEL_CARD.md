@@ -1,29 +1,44 @@
-# Model Card — raiden_clean（GPT-SoVITS v1，e4_s192）
+# Model Card — raiden_clean B1（GPT-SoVITS v1）
 
-## 基本信息
+## 当前发布版本
 
-| 项 | 值 |
-|---|---|
-| 模型类型 | GPT-SoVITS v1 SoVITS (S2) 微调权重；GPT (S1) 不微调 |
-| 推荐权重 | `weights/raiden_clean_e4_s192.pth`（84,931,613 bytes，SHA-256 `886f45428012dd91ba183a1e053708a6753797b1956a0ec717875ed4d7b53408`） |
-| 备选权重 | epoch 8（本仓库未分发；`raiden_clean_e8_s384.pth`，84,932,288 bytes） |
-| 参考音频 | `reference/raiden_clean_ref.wav`（4.39 s，32 kHz，单声道，16 bit PCM，峰值 −3.0 dBFS） |
-| 参考文本 | `既是彼此无可替代的友人，又不愿将感情置于台面。` |
-| 预训练 | S2 初始化：`s2G488k.pth` + `s2D488k.pth`；S1：`s1bert25hz-2kh-longer-epoch=68e-step=50232.ckpt`（v1，冻结） |
-| 许可 | 非商业（`LICENSE-MODEL.md`）；代码 MIT |
+| 文件 | 用途 | 字节 | SHA-256 |
+|---|---|---:|---|
+| `weights/raiden_B_s1-e1.ckpt` | 微调 S1，epoch 1，step 12，Git LFS | 155079027 | `aa76e0a80111f73033d12c7ecb9bdabc2e824916ca48060be2984ef5b5759ead` |
+| `weights/raiden_clean_e4_s192.pth` | 原 S2，epoch 4，step 192 | 84914815 | `9f4ac17c33dd1bc98b4e854e62d8ada8498b07d3ae48622a84fb831849975908` |
+| `reference/ref1.wav` | 日常参考，5.287 秒，32 kHz 单声道 PCM16 | 338392 | `910a57cd00e638b78ceae5cf3c2b3d009f101e80419403df5ce9d47b4c2ae8dc` |
+
+发布副本已移除绝对训练路径。对照本地原件逐个核对了 S1 的 295 个张量和 S2 的 673 个张量，数值均一致。旧版 S2 文件的 SHA-256 因重新封装而改变。B1 参考取自原训练集，未作为独立留出集。原始训练集不随仓库分发。
+
+## S1 训练与 B1 复测
+
+基于 `s1bert25hz-2kh-longer-epoch=68e-step=50232.ckpt`，使用下方的 192 条中文数据。BF16，batch 4，梯度累计 4 批，ScaledAdam，LR 从 0.0003 升至 0.00135 后降至 0.0004。训练 4 轮共 48 步，选第 1 轮。B1 使用日常参考，top_k 10、top_p 0.9、temperature 0.85、noise_scale 0.4、speed 1。
+
+固定 10 句 × seed 17/43/91，每组 30 条。使用本地 Paraformer 回识，去标点后按 351 个字计算 CER。长停顿阈值为 650 ms，尾部气声按至少 130 ms 连续非浊音筛查。各组均未触发自动早停告警。
+
+| 组合 | CER | 回识不一致 | 长停顿风险 | 尾部气声风险 | 总秒数 |
+|---|---:|---:|---:|---:|---:|
+| 旧参数、基础 GPT、旧参考 | 1.71% | 6 | 3 | 1 | 81.28 |
+| 新参数、基础 GPT、ref1 | 0.57% | 2 | 2 | 0 | 72.44 |
+| **B1，微调 GPT e1、ref1** | **0%** | **0** | **0** | **0** | **69.16** |
+| 微调 GPT e4、ref1 | 0% | 0 | 0 | 0 | 69.04 |
+
+抽听时 B1 在“这件事”之前的气音减轻，长句分句较清晰。第 4 轮表现接近，部分长句后半段偏紧。选择 B1 同时考虑听感、可懂度及停顿。旧版与 B1 同时更换了 S1、参考和采样参数。无逐字时间戳，自动统计无法证实所有呼吸声均已消除。测试集小，未进行独立双盲评测。
+
+旧版参数 `--preset legacy` 使用基础 S1、原 e4、`reference/raiden_clean_ref.wav` 及 `reference/prompt_text.txt`。
 
 ## 训练数据（不随仓库分发）
 
 - 192 条中文语音，合计 931.639 s：录屏 68 条（305.730 s）+ AquaV/genshin-voices-separated 124 条（625.909 s）；复听评级 A 98 / B 94。
 - 仅来自本实验清洗台账 `data_manifest.csv` 中“是否训练=是”的片段；预处理：`3-bert`、`4-cnhubert`、`5-wav32k` 各 192 个，`6-name2semantic.tsv` 192 条。
 
-## 训练配置
+## S2 训练配置
 
 - GPT-SoVITS v1；`epochs=12`、`batch_size=4`、`learning_rate=0.0001`、`fp16_run=true`、`seed=1234`、`log_interval=10`、`save_every_epoch=1`、`if_save_latest=true`、`if_save_every_weights=true`。
 - 48 step/epoch，共 576 step；每个 epoch 保存独立权重 `raiden_clean_e{1..12}_s{48..576}.pth`；未 OOM，未使用 bs2。
 - 训练环境：RTX 4060 Laptop 8 GB，torch 2.0.0+cu118，Python 3.9.13（GPT-SoVITS `v3lora-20250228` 训练包 runtime）。
 
-## 评测（2026-12-27）
+## 旧版 S2 评测（2026-12-27）
 
 - 协议：10 句固定文本 × seed 17/43/91 × epoch 4/6/8/10/12 = 150 条；`top_k=15, top_p=1.0, temperature=1.0, speed=1.0`；离线直接解码（不附加 300 ms 静音）。
 - 五个候选共用同一参考音频、同一 base GPT、同一组 GPT 语义 token 与同一 S2 解码噪声（配对设计），因此差异来自 S2 权重。
@@ -42,7 +57,7 @@
 
 ## 已知局限
 
-- 未做人工听感评测；以上只是 ASR 文本与声学统计。
+- 旧版 S2 表格仅反映 ASR 和声学统计。
 - 每候选仅 30 条固定文本（10 句 × 3 seed），声学排名有采样方差。
 - 部分样本在句首被 ASR 多识别出语气词（啊/哼/唉/哎），可能为真实插入音或起音气声误识；换 seed 可得到不同版本。
 - 训练数据只有约 15.5 分钟，覆盖角色有限；跨文本/跨语种/跨参考音频的泛化未测试。

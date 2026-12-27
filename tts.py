@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-"""raiden_clean 非商用 TTS 命令行（GPT-SoVITS v1 + 推荐的 S2 epoch-4 权重）。
+r"""raiden_clean 非商用 TTS 命令行（GPT-SoVITS v1，B1）。
 
 请使用 GPT-SoVITS 训练包里的 runtime\python.exe 运行，例如：
   D:\GPT-SoVITS\runtime\python.exe -B -u tts.py --gptsovits D:\GPT-SoVITS --text "你好，旅行者。" -o out.wav
 
 说明：
-- 默认权重 weights/raiden_clean_e4_s192.pth，参考音频 reference/raiden_clean_ref.wav，seed 43。
+- 默认使用 B1 微调 S1、原 S2 e4、ref1 和 seed 43。--preset legacy 可复现旧参数。
 - 离线直接解码（不调用 api.get_tts_wav，所以不会在句尾追加 300 ms 静音）。
 - 长文本按段落/句子自动切块；块间停顿是脚本额外插入的（段间 550 ms，段内 220 ms）。
 - 若某块触及模型单次长度上限，会自动按句子再切开。
@@ -16,7 +16,10 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parent
 RATE = 32000
-SAMPLE = dict(top_k=15, top_p=1.0, temperature=1.0)
+PRESETS = {
+    'b1': ('ref1.wav', 'ref1.txt', dict(top_k=10, top_p=0.9, temperature=0.85), 0.4),
+    'legacy': ('raiden_clean_ref.wav', 'prompt_text.txt', dict(top_k=15, top_p=1.0, temperature=1.0), 0.5),
+}
 SENT_RE = re.compile(r'[^。！？!?；;…\n]+[。！？!?；;…]*')
 
 
@@ -65,8 +68,10 @@ def main():
     ap.add_argument('--gptsovits', default=os.environ.get('GPT_SOVITS_HOME'),
                     help='GPT-SoVITS package directory (contains api.py and GPT_SoVITS/); or set GPT_SOVITS_HOME')
     ap.add_argument('--weight', default=str(REPO / 'weights' / 'raiden_clean_e4_s192.pth'))
-    ap.add_argument('--ref', default=str(REPO / 'reference' / 'raiden_clean_ref.wav'))
-    ap.add_argument('--prompt-file', default=str(REPO / 'reference' / 'prompt_text.txt'))
+    ap.add_argument('--preset', choices=PRESETS, default='b1')
+    ap.add_argument('--s1', help='override the preset GPT checkpoint')
+    ap.add_argument('--ref')
+    ap.add_argument('--prompt-file')
     ap.add_argument('--seed', type=int, default=43)
     ap.add_argument('--max-chars', type=int, default=120)
     ap.add_argument('--speed', type=float, default=1.0)
@@ -80,16 +85,26 @@ def main():
     home = Path(a.gptsovits).expanduser().resolve() if a.gptsovits else None
     if not home or not (home / 'api.py').is_file() or not (home / 'GPT_SoVITS').is_dir():
         raise SystemExit('--gptsovits must point to a GPT-SoVITS package directory (containing api.py and GPT_SoVITS/), or set GPT_SOVITS_HOME')
-    weight, ref, prompt_file = Path(a.weight).resolve(), Path(a.ref).resolve(), Path(a.prompt_file).resolve()
-    for p in (weight, ref, prompt_file):
+    ref_name, prompt_name, sample, noise = PRESETS[a.preset]
+    if bool(a.ref) != bool(a.prompt_file):
+        ap.error('--ref and --prompt-file must be set together')
+    ref = Path(a.ref).resolve() if a.ref else REPO / 'reference' / ref_name
+    prompt_file = Path(a.prompt_file).resolve() if a.prompt_file else REPO / 'reference' / prompt_name
+    weight = Path(a.weight).resolve()
+    if a.s1:
+        s1 = Path(a.s1).resolve()
+    elif a.preset == 'b1':
+        s1 = REPO / 'weights/raiden_B_s1-e1.ckpt'
+        if not s1.is_file() or s1.stat().st_size < 1024:
+            raise SystemExit('B1 checkpoint missing or Git LFS pointer only. Run git lfs install and git lfs pull in the cloned repository.')
+    else:
+        s1 = home / 'GPT_SoVITS/pretrained_models/s1bert25hz-2kh-longer-epoch=68e-step=50232.ckpt'
+    for p in (s1, weight, ref, prompt_file):
         if not p.is_file():
             raise SystemExit('missing file: %s' % p)
     prompt = prompt_file.read_text(encoding='utf-8-sig').strip()
     if not prompt:
         raise SystemExit('empty prompt text')
-    S1 = home / 'GPT_SoVITS/pretrained_models/s1bert25hz-2kh-longer-epoch=68e-step=50232.ckpt'
-    if not S1.is_file():
-        raise SystemExit('missing base S1: %s' % S1)
 
     raw = Path(a.text_file).read_text(encoding='utf-8-sig') if a.text_file else (a.text or '')
     raw = raw.strip()
@@ -98,12 +113,14 @@ def main():
     plan, gaps = build_plan(raw, a.max_chars)
 
     os.chdir(str(home))
+    os.environ['PATH'] = os.pathsep.join([str(home / 'runtime'), str(home / 'runtime/Scripts'),
+                                        str(home), os.environ.get('PATH', '')])
     sys.path[:0] = [str(home), str(home / 'GPT_SoVITS')]
     os.environ.update(version='v1', PYTHONDONTWRITEBYTECODE='1', HF_HUB_OFFLINE='1',
                       TRANSFORMERS_OFFLINE='1', MPLCONFIGDIR=str(REPO / '.mplcache'),
                       OMP_NUM_THREADS='2', MKL_NUM_THREADS='2')
     argv = sys.argv
-    sys.argv = ['api.py', '-g', str(S1), '-s', str(weight), '-d', 'cuda', '-hp']
+    sys.argv = ['api.py', '-g', str(s1), '-s', str(weight), '-d', 'cuda', '-hp']
     try:
         import api
     finally:
@@ -132,19 +149,25 @@ def main():
             return api.get_phones_and_bert(t, 'zh', 'v1')
         p1, b1, _ = as_feat(prompt)
         prompt_codes = s2.vq_model.extract_latent(ssl)[0, 0][None]
+        def set_seed():
+            random.seed(a.seed)
+            np.random.seed(a.seed)
+            torch.manual_seed(a.seed)
+            torch.cuda.manual_seed_all(a.seed)
+        set_seed()
         def synth_once(chunk_text):
             p2, b2, _ = as_feat(chunk_text)
             ids = torch.LongTensor(p1 + p2).cuda()[None]
             lens = torch.tensor([ids.shape[-1]], device='cuda')
             bert = torch.cat((b1, b2), 1)[None]
             target = torch.LongTensor(p2).cuda()[None]
-            random.seed(a.seed); np.random.seed(a.seed)
-            torch.manual_seed(a.seed); torch.cuda.manual_seed_all(a.seed)
-            pred, idx = gpt.t2s_model.model.infer_panel(ids, lens, prompt_codes, bert, early_stop_num=stop_num, **SAMPLE)
+            if a.preset == 'legacy':
+                set_seed()
+            pred, idx = gpt.t2s_model.model.infer_panel(ids, lens, prompt_codes, bert, early_stop_num=stop_num, **sample)
             if idx <= 0 or pred.shape[-1] != prompt_codes.shape[-1] + idx:
                 raise RuntimeError('bad prompt/semantic boundary')
             sem = pred[:, -idx:][None]
-            audio = s2.vq_model.decode(sem, target, [spec], speed=a.speed)[0, 0].float().cpu().numpy()
+            audio = s2.vq_model.decode(sem, target, [spec], speed=a.speed, noise_scale=noise)[0, 0].float().cpu().numpy()
             if not len(audio) or not np.isfinite(audio).all():
                 raise RuntimeError('invalid audio')
             return audio, idx
@@ -175,7 +198,8 @@ def main():
         sf.write(str(out), full, RATE, subtype='PCM_16', format='WAV')
         meta = dict(text=raw, weight=str(weight), weight_sha256=sha(weight), seed=a.seed,
                     reference=str(ref), ref_sha256=sha(ref), prompt_text=prompt,
-                    version='v1', sample_rate=RATE, speed=a.speed, sample=SAMPLE,
+                    preset=a.preset, s1=str(s1), s1_sha256=sha(s1), noise_scale=noise,
+                    version='v1', sample_rate=RATE, speed=a.speed, sample=sample,
                     output_padding_ms=0, chunks=chunks_meta,
                     seconds=round(len(full) / RATE, 3), wav_sha256=sha(out),
                     note='Inter-chunk zeros are editorial pauses inserted by tts.py.')
